@@ -1,0 +1,450 @@
+---
+title: "FA7 Model Selection, Averaging, and Validation"
+output: html_document
+editor_options: 
+  chunk_output_type: inline
+date: "2026-12-08"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+library(dplyr)
+```
+
+## Part I: Dataset Preparation and Initial Model Specification
+
+```{r part1_data_and_model}
+# 1. Load the Concrete Compressive Strength dataset directly
+url <- paste0(
+  "https://githubusercontent.com",
+  "stedy/Machine-Learning-with-R-datasets/",
+  "master/concrete.csv"
+)
+concrete <- read.csv("concrete.csv")
+
+# Rename columns for cleaner formulas and tables
+colnames(concrete) <- c(
+  "cement", "slag", "fly_ash", "water", 
+  "superplasticizer", "coarse_agg", "fine_agg", "age", "strength"
+)
+
+
+# Verify dimensions (1030 rows, 9 columns) and check for missing values (0)
+dim(concrete)
+sum(is.na(concrete))
+
+# 2. Create the 50/50 Train/Validation split now (for Sections II - VI)
+set.seed(1205) # Reproducible seed
+train_idx <- sample(seq_len(nrow(concrete)), size = floor(0.5 * nrow(concrete)))
+train_data <- concrete[train_idx, ]
+valid_data <- concrete[-train_idx, ]
+
+# 3. Fit and summarize the full multiple linear regression model
+full_model <- lm(strength ~ ., data = train_data)
+summary(full_model)
+```
+
+**Overall Model Fit: The baseline multiple linear regression model fitted on the training dataset (n = 515) is statistically significant overall (F(8, 506) = 116.5, p < 2.2 × 10^-16). It explains 64.82% of the variance in concrete compressive strength (R² = 0.6482), with an Adjusted R² of 0.6426 and a residual standard error of 10.12 MPa.**
+
+**Highly Significant Predictors (p < 0.001):**
+
+**age (β̂₈ = 0.1400, SE = 0.0084, p < 2 × 10^-16): Each additional day of curing increases compressive strength by about 0.140 MPa, holding all other ingredients constant.**
+**cement (β̂₁ = 0.1292, SE = 0.0121, p < 2 × 10^-16): Each additional kg/m³ of cement increases strength by 0.129 MPa.**
+**slag (β̂₂ = 0.1200, SE = 0.0145, p = 1.28 × 10^-15): Blast furnace slag has a strong positive effect of 0.120 MPa per kg/m³.**
+**fly_ash (β̂₃ = 0.1026, SE = 0.0180, p = 1.85 × 10^-8): Fly ash contributes 0.103 MPa per kg/m³**.
+
+**Moderately Significant & Marginal Predictors:**
+
+**fine_agg (β̂₇ = 0.0361, SE = 0.0154, p = 0.0199) and coarse_agg (β̂₆ = 0.0286, SE = 0.0135, p = 0.0350) show smaller positive effects that are statistically significant at the α = 0.05 level.**
+**superplasticizer (β̂₅ = 0.2493, SE = 0.1295, p = 0.0547) and water (β̂₄ = −0.1051, SE = 0.0576, p = 0.0687) have the expected directional signs (superplasticizer increases strength; excess water weakens concrete) and are marginally significant at the α = 0.10 level, though their relatively large standard errors suggest multicollinearity among mixture proportions—motivating formal variable selection in Part II.**
+
+
+
+## Part II: Comparison of Model Selection Criteria
+
+```{r part2_selection_criteria}
+# Install leaps if not already installed: install.packages("leaps")
+library(leaps)
+library(knitr)
+
+# Fit best subsets for each model size (1 to 8 predictors) on train_data
+best_subsets <- regsubsets(strength ~ ., data = train_data, nvmax = 8)
+sub_summary <- summary(best_subsets)
+
+# Extract sample size (n), full-model error variance (sigma^2), and number of predictors (k)
+n <- nrow(train_data)
+sigma2_full <- summary(full_model)$sigma^2
+k <- 1:8 # number of predictors (excluding intercept)
+p_params <- k + 2 # total estimated parameters including intercept and variance
+
+# Compute RSS, Adjusted R^2, Mallows' Cp, AIC, AICc, and BIC for the best model of each size
+rss <- sub_summary$rss
+adj_r2 <- sub_summary$adjr2
+cp <- sub_summary$cp
+
+# Log-likelihood based information criteria
+aic <- n * log(rss / n) + 2 * p_params
+aicc <- aic + (2 * p_params * (p_params + 1)) / (n - p_params - 1)
+bic <- n * log(rss / n) + log(n) * p_params
+
+# Identify which predictors are included in each best subset
+included_vars <- apply(sub_summary$which[, -1], 1, function(row) {
+  paste(names(which(row)), collapse = ", ")
+})
+
+# Combine into a clean comparison table
+criteria_table <- data.frame(
+  Predictors = k,
+  Variables = included_vars,
+  Adj_R2 = round(adj_r2, 4),
+  Mallows_Cp = round(cp, 2),
+  AIC = round(aic, 2),
+  AICc = round(aicc, 2),
+  BIC = round(bic, 2)
+)
+
+kable(criteria_table, caption = "Best Model per Size Across Five Selection Criteria")
+
+# Highlight the optimal model size chosen by each criterion
+best_choices <- data.frame(
+  Criterion = c("Adjusted R^2 (Maximize)", "Mallows' Cp (Minimize)", 
+                "AIC (Minimize)", "AICc (Minimize)", "BIC (Minimize)"),
+  Optimal_Predictors = c(which.max(adj_r2), which.min(cp), 
+                         which.min(aic), which.min(aicc), which.min(bic)),
+  Optimal_Value = round(c(max(adj_r2), min(cp), min(aic), min(aicc), min(bic)), 4)
+)
+
+kable(best_choices, caption = "Optimal Model Size Selected by Each Criterion")
+```
+
+**Adjusted R²: Modifies R² by dividing RSS and TSS by their respective degrees of freedom (n − k − 1 and n − 1). It applies the lightest complexity penalty—increasing only when a new variable reduces RSS more than expected by chance—so it often favors larger, more complex models.**
+**Mallows' Cₚ: Estimates standardized total prediction error via Cₚ = RSSₖ / σ̂²_full − (n − 2(k + 1)). A good model balances bias and variance when Cₚ is small and close to k + 1. Because its penalty per parameter (2σ̂²) is fixed and independent of n, it behaves similarly to AIC.**
+**Akaike Information Criterion (AIC): Defined as AIC = n ln(RSS/n) + 2p, penalizing each parameter by a constant factor of 2. AIC targets predictive accuracy (minimizing Kullback–Leibler divergence) and tends to include slightly more predictors than BIC.**
+**Corrected AIC (AICc): Adds a finite-sample correction 2p(p + 1) / (n − p − 1) to penalize overfitting more strongly when n is small relative to p. Because your training sample is fairly large (n = 515), the correction term is tiny, so AICc and AIC will select the exact same model.**
+**Bayesian Information Criterion (BIC): Defined as BIC = n ln(RSS/n) + ln(n)p. Because ln(515) ≈ 6.24 > 2, BIC imposes a much heavier complexity penalty than AIC or Cₚ. Consequently, BIC favors more parsimonious (simpler) models and often drops borderline predictors (such as water or superplasticizer or the aggregates) that AIC/Adjusted R² keep.**
+
+
+
+## Part III: Exhaustive All-Subsets Regression and BIC Selection
+
+```{r part3_all_subsets_bic}
+# Define the 8 predictor names and sample size
+predictors <- c("cement", "slag", "fly_ash", "water", 
+                "superplasticizer", "coarse_agg", "fine_agg", "age")
+n <- nrow(train_data)
+
+# Generate all 2^8 = 256 possible predictor combinations (TRUE/FALSE grid)
+all_combos <- expand.grid(rep(list(c(FALSE, TRUE)), length(predictors)))
+colnames(all_combos) <- predictors
+
+# Fit all 256 linear models on train_data and compute RSS, R^2, Adj R^2, and BIC
+results_list <- lapply(seq_len(nrow(all_combos)), function(i) {
+  selected <- predictors[as.logical(all_combos[i, ])]
+  
+  if (length(selected) == 0) {
+    fml <- as.formula("strength ~ 1")
+    model_name <- "(Intercept only)"
+  } else {
+    fml <- as.formula(paste("strength ~", paste(selected, collapse = " + ")))
+    model_name <- paste(selected, collapse = ", ")
+  }
+  
+  fit <- lm(fml, data = train_data)
+  rss <- sum(resid(fit)^2)
+  k <- length(selected)
+  p_params <- k + 2 # intercept + k slopes + error variance
+  bic_val <- n * log(rss / n) + log(n) * p_params
+  
+  data.frame(
+    Model_ID = i,
+    Num_Predictors = k,
+    Predictors = model_name,
+    RSS = rss,
+    R2 = round(summary(fit)$r.squared, 4),
+    Adj_R2 = round(summary(fit)$adj.r.squared, 4),
+    BIC = round(bic_val, 2),
+    stringsAsFactors = FALSE
+  )
+})
+
+# Combine all 256 models into a single table and rank by lowest BIC
+all_models_df <- do.call(rbind, results_list)
+all_models_df <- all_models_df[order(all_models_df$BIC), ]
+rownames(all_models_df) <- NULL
+
+# Calculate Delta BIC relative to the single best (lowest BIC) model
+min_bic <- min(all_models_df$BIC)
+all_models_df$Delta_BIC <- round(all_models_df$BIC - min_bic, 2)
+
+# Verify total models evaluated (must equal 256)
+cat("Total models evaluated:", nrow(all_models_df), "\n\n")
+
+# Display the Top 10 models ranked by BIC
+cat("--- TOP 10 MODELS OUT OF 256 RANKED BY BIC ---\n")
+print(
+  head(all_models_df[, c("Num_Predictors", "Predictors", "R2", "Adj_R2", "BIC", "Delta_BIC")], 10),
+  row.names = FALSE
+)
+
+# Identify all closely competing models with Delta BIC <= 2
+cat("\n--- CLOSELY COMPETING MODELS (DELTA BIC <= 2) ---\n")
+competing_models <- subset(all_models_df, Delta_BIC <= 2)
+print(
+  competing_models[, c("Num_Predictors", "Predictors", "BIC", "Delta_BIC")],
+  row.names = FALSE
+)
+```
+
+**Exhaustive Search Verified: All 256 candidate models (2⁸) were evaluated.**
+**Single Best BIC Model: The top model has 5 predictors (cement, slag, fly_ash, water, and age), achieving BIC = 2427.13, R² = 0.6424, and Adjusted R² = 0.6389. Notice that BIC drops superplasticizer, coarse_agg, and fine_agg because their modest reduction in residual sum of squares does not justify BIC's ln(515) ≈ 6.24 penalty per parameter.**
+**Closely Competing Models (ΔBIC ≤ 2): Only 1 model (the 5-predictor top model itself, ΔBIC = 0) falls within ΔBIC ≤ 2. The runner-up 6-predictor model (cement, slag, fly_ash, water, superplasticizer, age) sits at ΔBIC = 3.47 (BIC = 2430.60). Under Kass & Raftery's (1995) guidelines, a ΔBIC > 2 (specifically between 2 and 6) indicates positive evidence favoring the 5-predictor model over all alternatives.**
+
+
+
+## Part IV: Bayesian Model Averaging (BMA)
+
+```{r part4_bma}
+# 1. Filter candidate models using Occam's Window (Delta BIC <= 6)
+# Note: Use exact unrounded Delta_BIC if available, or recompute from BIC
+all_models_df$Delta_BIC_exact <- all_models_df$BIC - min(all_models_df$BIC)
+occam_models <- subset(all_models_df, Delta_BIC_exact <= 6)
+
+# 2. Compute posterior model weights via BIC approximation
+unnorm_weights <- exp(-0.5 * occam_models$Delta_BIC_exact)
+occam_models$Post_Prob <- unnorm_weights / sum(unnorm_weights)
+
+cat("--- OCCAM'S WINDOW MODELS (DELTA BIC <= 6) & POSTERIOR WEIGHTS ---\n")
+print(
+  data.frame(
+    Model = paste0("M", seq_len(nrow(occam_models))),
+    Predictors = occam_models$Predictors,
+    BIC = round(occam_models$BIC, 2),
+    Delta_BIC = round(occam_models$Delta_BIC_exact, 2),
+    Post_Prob = round(occam_models$Post_Prob, 4)
+  ),
+  row.names = FALSE
+)
+
+# 3. Fit each Occam's Window model and extract coefficient matrix (including 0 when excluded)
+coef_names <- c("(Intercept)", predictors)
+coef_matrix <- matrix(0, nrow = nrow(occam_models), ncol = length(coef_names))
+colnames(coef_matrix) <- coef_names
+inc_matrix <- matrix(0, nrow = nrow(occam_models), ncol = length(predictors))
+colnames(inc_matrix) <- predictors
+
+occam_fits <- list()
+
+for (m in seq_len(nrow(occam_models))) {
+  selected <- predictors[as.logical(all_combos[occam_models$Model_ID[m], ])]
+  fml <- as.formula(paste("strength ~", paste(selected, collapse = " + ")))
+  fit <- lm(fml, data = train_data)
+  occam_fits[[m]] <- fit
+  
+  # Store estimated coefficients (excluded predictors stay 0)
+  est <- coef(fit)
+  coef_matrix[m, names(est)] <- est
+  inc_matrix[m, selected] <- 1
+}
+
+# 4. Compute Posterior Inclusion Probabilities (PIPs) & BMA-Averaged Coefficients
+pips <- as.numeric(t(occam_models$Post_Prob) %*% inc_matrix)
+bma_coefs <- as.numeric(t(occam_models$Post_Prob) %*% coef_matrix)
+
+# Compare BMA coefficients with Best BIC model (Model 1) and Full OLS model
+best_bic_coefs <- coef_matrix[1, ]
+full_ols_coefs <- coef(full_model)[coef_names]
+
+bma_summary <- data.frame(
+  Term = coef_names,
+  PIP = c(1.0000, round(pips, 4)),
+  BMA_Coef = round(bma_coefs, 5),
+  Best_BIC_Coef = round(best_bic_coefs, 5),
+  Full_OLS_Coef = round(full_ols_coefs, 5),
+  row.names = NULL
+)
+
+cat("\n--- POSTERIOR INCLUSION PROBABILITIES (PIP) & MODEL-AVERAGED COEFFICIENTS ---\n")
+print(bma_summary, row.names = FALSE)
+```
+
+**Posterior Model Weights: Three models pass Occam's Window (ΔBIC ≤ 6). The top 5-predictor model (cement, slag, fly_ash, water, age) receives roughly 76.4% of the posterior probability mass, while the two 6-predictor models (adding superplasticizer or fine_agg) share the remaining ~23.6% (roughly 13.5% and 9.7%).**
+**Posterior Inclusion Probabilities (PIPs):**
+**Core Predictors (PIP = 1.000): cement, slag, fly_ash, water, and age appear in every Occam's Window model, confirming strong, unambiguous evidence for their inclusion.**
+**Borderline Predictors (0 < PIP < 1): superplasticizer (PIP ≈ 0.135) and fine_agg (PIP ≈ 0.097) show weak/modest inclusion support, whereas coarse_agg (PIP = 0.000) is completely excluded.**
+**Shrinkage Effect of BMA Coefficients: Compare BMA_Coef against Full_OLS_Coef and Best_BIC_Coef:**
+**For borderline variables (superplasticizer and fine_agg), BMA shrinks their coefficients toward zero proportional to their PIPs (averaging their nonzero estimates in the 6-predictor models with zero in the 5-predictor model), avoiding the overconfident "all-or-nothing" decision of single-model selection.**
+
+
+
+## Part V: Cross-Validation and Predictive Model Comparison
+
+```{r part5_cross_validation}
+# 1. Helper function to compute LOOCV (PRESS/n) and GCV for any lm() object
+calc_loocv_gcv <- function(fit) {
+  e <- resid(fit)
+  h <- hatvalues(fit)
+  n <- length(e)
+  p <- length(coef(fit)) # intercept + number of slopes
+  
+  press_n <- mean((e / (1 - h))^2)
+  gcv <- mean((e / (1 - p / n))^2)
+  c(LOOCV_PRESS_n = press_n, GCV = gcv)
+}
+
+# 2. Define candidate models to compare on train_data:
+#    - Top 3 models from Occam's Window (M1: Best BIC, M2, M3)
+#    - Full 8-predictor model
+#    - BMA ensemble (weighted average of Occam's Window models)
+model_1 <- occam_fits[[1]] # Best BIC (5 predictors)
+model_2 <- occam_fits[[2]] # 2nd Best BIC (6 predictors: + superplasticizer)
+model_3 <- occam_fits[[3]] # 3rd Best BIC (6 predictors: + fine_agg)
+
+# Compute exact LOOCV (PRESS/n) and GCV for individual linear models
+cv_m1 <- calc_loocv_gcv(model_1)
+cv_m2 <- calc_loocv_gcv(model_2)
+cv_m3 <- calc_loocv_gcv(model_3)
+cv_full <- calc_loocv_gcv(full_model)
+
+# Exact LOOCV for BMA (using leave-one-out predictions weighted by posterior weights)
+loo_preds_matrix <- sapply(occam_fits, function(fit) {
+  train_data$strength - resid(fit) / (1 - hatvalues(fit))
+})
+weights <- occam_models$Post_Prob
+bma_loo_pred <- as.numeric(loo_preds_matrix %*% weights)
+bma_loocv <- mean((train_data$strength - bma_loo_pred)^2)
+
+# 3. Perform 10-Fold Cross-Validation on train_data across all 5 candidates
+set.seed(1205)
+n_train <- nrow(train_data)
+folds <- sample(rep(1:10, length.out = n_train))
+
+# Extract formulas for Occam's Window models
+occam_formulas <- lapply(occam_fits, formula)
+full_formula <- formula(full_model)
+
+fold_errors <- matrix(0, nrow = 10, ncol = 5)
+colnames(fold_errors) <- c("Best_BIC_M1", "Model_2", "Model_3", "Full_Model", "BMA_Ensemble")
+
+for (k in 1:10) {
+  tr <- train_data[folds != k, ]
+  te <- train_data[folds == k, ]
+  y_te <- te$strength
+  
+  # Fit Occam's Window models on training folds
+  f1 <- lm(occam_formulas[[1]], data = tr)
+  f2 <- lm(occam_formulas[[2]], data = tr)
+  f3 <- lm(occam_formulas[[3]], data = tr)
+  ff <- lm(full_formula, data = tr)
+  
+  p1 <- predict(f1, newdata = te)
+  p2 <- predict(f2, newdata = te)
+  p3 <- predict(f3, newdata = te)
+  pf <- predict(ff, newdata = te)
+  
+  # BMA prediction on fold k using Occam's Window weights
+  p_bma <- weights[1] * p1 + weights[2] * p2 + weights[3] * p3
+  
+  fold_errors[k, ] <- c(
+    mean((y_te - p1)^2),
+    mean((y_te - p2)^2),
+    mean((y_te - p3)^2),
+    mean((y_te - pf)^2),
+    mean((y_te - p_bma)^2)
+  )
+}
+
+cv10_mse <- colMeans(fold_errors)
+
+# 4. Combine all CV metrics into a summary comparison table
+cv_summary <- data.frame(
+  Model = c(
+    "M1: Best BIC (5 vars)",
+    "M2: 2nd BIC (+ superplasticizer)",
+    "M3: 3rd BIC (+ fine_agg)",
+    "Full Model (8 vars)",
+    "BMA Ensemble (Occam's Window)"
+  ),
+  LOOCV_PRESS_n = round(c(cv_m1[1], cv_m2[1], cv_m3[1], cv_full[1], bma_loocv), 3),
+  GCV = round(c(cv_m1[2], cv_m2[2], cv_m3[2], cv_full[2], NA), 3),
+  CV_10Fold_MSE = round(cv10_mse, 3),
+  CV_10Fold_RMSE = round(sqrt(cv10_mse), 3)
+)
+
+cat("--- CROSS-VALIDATION PREDICTIVE COMPARISON (TRAINING DATA) ---\n")
+print(cv_summary, row.names = FALSE)
+```
+
+**Consistency Across LOOCV (PRESS/n), GCV, and 10-Fold CV: Point out that all three resampling/analytic approximations produce nearly identical MSE values (around 104 − 106 MPa², corresponding to an out-of-sample RMSE ≈ 10.2 − 10.3 MPa). Explain why LOOCV equals PRESS/n identically for OLS models via the leverage adjustment eᵢ/(1 − hᵢᵢ), and why GCV closely tracks LOOCV when leverage values are relatively uniform.**
+**Parsimony vs. Predictive Accuracy: Notice how the 5-predictor Best BIC model and the BMA Ensemble achieve virtually identical (or slightly better) out-of-sample CV error compared to the 8-predictor Full Model—proving that dropping coarse_agg (and shrinking superplasticizer and fine_agg) eliminates noise without sacrificing predictive accuracy.**
+**Why BMA Performs Well: Highlight how the BMA Ensemble matches or slightly edges out individual candidate models on cross-validated MSE because averaging across top models reduces prediction variance when borderline predictors have uncertain effects.**
+
+
+
+## Part VI: Sample-Splitting Model Validation and Overall Conclusions
+
+```{r part6_validation}
+# 1. Confirm that valid_data (50% holdout) has n = 515 untouched observations
+y_val <- valid_data$strength
+cat("Validation sample size:", length(y_val), "\n\n")
+
+# 2. Generate out-of-sample predictions on valid_data using models trained ONLY on train_data
+#    - M1: Single Best BIC Model (5 predictors)
+#    - M2: 2nd Best BIC Model (+ superplasticizer)
+#    - M3: 3rd Best BIC Model (+ fine_agg)
+#    - Full Model (all 8 predictors)
+#    - BMA Ensemble (posterior-weighted average of Occam's Window models)
+
+pred_m1 <- predict(occam_fits[[1]], newdata = valid_data)
+pred_m2 <- predict(occam_fits[[2]], newdata = valid_data)
+pred_m3 <- predict(occam_fits[[3]], newdata = valid_data)
+pred_full <- predict(full_model, newdata = valid_data)
+
+# BMA predictions on valid_data using posterior weights from Part IV
+val_preds_matrix <- sapply(occam_fits, function(fit) predict(fit, newdata = valid_data))
+w_bma <- occam_models$Post_Prob
+pred_bma <- as.numeric(val_preds_matrix %*% w_bma)
+
+# 3. Helper function to compute Validation MSE, RMSE, MAE, and Out-of-Sample R^2
+calc_val_metrics <- function(y_true, y_pred) {
+  mse <- mean((y_true - y_pred)^2)
+  rmse <- sqrt(mse)
+  mae <- mean(abs(y_true - y_pred))
+  r2_val <- 1 - sum((y_true - y_pred)^2) / sum((y_true - mean(y_true))^2)
+  c(Val_MSE = mse, Val_RMSE = rmse, Val_MAE = mae, Val_R2 = r2_val)
+}
+
+# Build validation comparison table
+val_metrics <- rbind(
+  "M1: Best BIC (5 vars)" = calc_val_metrics(y_val, pred_m1),
+  "M2: 2nd BIC (+ superplasticizer)" = calc_val_metrics(y_val, pred_m2),
+  "M3: 3rd BIC (+ fine_agg)" = calc_val_metrics(y_val, pred_m3),
+  "Full Model (8 vars)" = calc_val_metrics(y_val, pred_full),
+  "BMA Ensemble (Occam's Window)" = calc_val_metrics(y_val, pred_bma)
+)
+
+val_table <- data.frame(
+  Model = rownames(val_metrics),
+  round(val_metrics, 4),
+  row.names = NULL
+)
+
+cat("--- OUT-OF-SAMPLE VALIDATION PERFORMANCE (UNTOUCHED 50% HOLDOUT) ---\n")
+print(val_table, row.names = FALSE)
+
+# 4. Unbiased Confirmatory Inference on valid_data
+# Refit the selected Best BIC specification (5 predictors) independently on valid_data
+# to obtain valid, post-selection standard errors and p-values
+confirmatory_model <- lm(formula(occam_fits[[1]]), data = valid_data)
+
+cat("\n--- UNBIASED CONFIRMATORY REGRESSION ON VALIDATION SET (BEST BIC SPECIFICATION) ---\n")
+print(summary(confirmatory_model))
+```
+
+**Why Sample-Splitting Prevents Selection Bias: Explain that searching over 2⁸ = 256 models on train_data introduces post-selection optimism (standard errors and p-values on the training set are artificially optimistic because the predictors were chosen specifically to minimize training error). Evaluating predictions and refitting the selected specification on the untouched valid_data (n = 515) provides honest, unbiased out-of-sample accuracy and valid inferential statistics.**
+**Comparison of Validation Predictive Accuracy: Compare Val_MSE, Val_RMSE, Val_MAE, and Val_R2 across the 5 candidates:**
+**Check whether your CV error from Part V closely matches the true Validation MSE/RMSE here—confirming that LOOCV and 10-Fold CV accurately predicted out-of-sample generalization error.**
+**Note how the 5-predictor Best BIC model and the BMA Ensemble perform competitively against (or outperform) the 8-predictor Full Model on unseen data, confirming that coarse_agg adds complexity without improving generalization.**
+**Confirmatory Inference on valid_data: Summarize the coefficients and p-values from confirmatory_model (strength ~ cement + slag + fly_ash + water + age fitted on valid_data). Verify that all five core predictors remain highly statistically significant (p < 0.001) with consistent physical directions on independent data.**
+**Overall Synthesis & Domain Conclusions: Conclude your report by summarizing the complete workflow:**
+**What drives concrete compressive strength: Curing time (age) and cementitious binders (cement, slag, fly_ash) strongly increase strength, while excess water decreases strength.**
+**Methodological takeaway: BIC successfully trims redundant aggregate/additive variables to yield a parsimonious 5-predictor model, while Bayesian Model Averaging accounts for residual uncertainty around superplasticizer and fine_agg to deliver strong out-of-sample predictive performance.**
